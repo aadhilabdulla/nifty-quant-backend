@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel
+
+try:
+    # Pydantic v2
+    from pydantic import ConfigDict
+except ImportError:  # pragma: no cover
+    ConfigDict = None  # type: ignore[assignment]
+
+
+class ORMBaseModel(BaseModel):
+    """Base schema with SQLAlchemy ORM serialization support."""
+
+    if ConfigDict is not None:
+        model_config = ConfigDict(from_attributes=True)
+    else:  # pragma: no cover
+        class Config:
+            orm_mode = True
+
+
+class OptionBase(ORMBaseModel):
+    expiry_date: date
+    timestamp: datetime
+    strike_price: int
+    option_type: Literal["CE", "PE"]
+
+    oi: int | None = None
+    oi_chg_pct: float | None = None
+    volume: int | None = None
+    iv: float | None = None
+    ltp: float | None = None
+    price_chg: float | None = None
+
+    bid_qty: int | None = None
+    bid_price: float | None = None
+    ask_price: float | None = None
+    ask_qty: int | None = None
+
+    underlying_value: float | None = None
+
+    delta: float | None = None
+    gamma: float | None = None
+    theta: float | None = None
+
+
+class OptionRead(OptionBase):
+    id: int
+
+
+class AnalyticsPoint(ORMBaseModel):
+    timestamp: datetime
+    ce_value: float
+    pe_value: float
+
+
+class AnalyticsResponse(ORMBaseModel):
+    metric: str
+    strike_range: str | None = None
+    data: list[AnalyticsPoint]
+
+
+class ExpiryRead(ORMBaseModel):
+    expiry_date: date
