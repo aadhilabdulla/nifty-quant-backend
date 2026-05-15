@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from .. import crud
 from ..database import get_db
-from ..schemas import AnalyticsResponse, ExpiryRead, OptionRead
+from ..schemas import AnalyticsResponse, ExpiryRead, MarketSummary, OptionRead, PCRResponse
 
 router = APIRouter(prefix="/api", tags=["nifty-quant"])
 
@@ -64,6 +64,11 @@ def get_chain_for_expiry(expiry_date: date, db: Session = Depends(get_db)) -> li
     return crud.get_option_chain_latest_snapshot(db, expiry_date)
 
 
+@router.get("/chain/{expiry_date}/latest", response_model=list[OptionRead])
+def get_latest_chain_for_expiry(expiry_date: date, db: Session = Depends(get_db)) -> list[OptionRead]:
+    return crud.get_latest_option_chain(db, expiry_date)
+
+
 @router.get("/analytics/graph", response_model=AnalyticsResponse)
 def get_analytics_graph(
     expiry_date: date = Query(...),
@@ -80,5 +85,35 @@ def get_analytics_graph(
             strike_min=strike_min,
             strike_max=strike_max,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/pcr/{expiry_date}", response_model=PCRResponse)
+def get_pcr_trend(
+    expiry_date: date,
+    db: Session = Depends(get_db),
+) -> PCRResponse:
+    """Get intraday Put-Call Ratio trend for a specific expiry date."""
+    try:
+        return crud.get_pcr_trend_data(session=db, expiry_date=expiry_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/strikes/{expiry_date}", response_model=list[int])
+def get_strikes(
+    expiry_date: date,
+    db: Session = Depends(get_db),
+) -> list[int]:
+    """Get unique strike prices for a specific expiry date."""
+    return crud.get_strikes_list(session=db, expiry_date=expiry_date)
+
+
+@router.get("/summary", response_model=MarketSummary)
+def get_market_summary(db: Session = Depends(get_db)) -> MarketSummary:
+    """Get current market summary with latest spot price and timestamp."""
+    try:
+        return crud.get_market_summary_data(session=db)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

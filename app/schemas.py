@@ -65,3 +65,18 @@ class AnalyticsResponse(ORMBaseModel):
 
 class ExpiryRead(ORMBaseModel):
     expiry_date: date
+
+
+class PCRPoint(ORMBaseModel):
+    timestamp: datetime
+    pcr_value: float
+
+
+class PCRResponse(ORMBaseModel):
+    expiry_date: date
+    data: list[PCRPoint]
+
+
+class MarketSummary(ORMBaseModel):
+    spot_price: float
+    last_update_timestamp: datetime
