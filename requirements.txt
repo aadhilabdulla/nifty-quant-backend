@@ -9,3 +9,4 @@ mibian
 scipy
 python-dotenv
 pytz
+pytest

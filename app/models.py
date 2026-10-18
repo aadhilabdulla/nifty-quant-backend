@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, BigInteger
+from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, Integer
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -33,9 +33,12 @@ class OptionsHistory(Base):
     __tablename__ = "options_history"
     __table_args__ = (
         CheckConstraint("option_type IN ('CE', 'PE')", name="ck_options_history_option_type"),
+        Index("ix_options_history_expiry_timestamp", "expiry_date", "timestamp"),
+        Index("ix_options_history_expiry_strike", "expiry_date", "strike_price"),
+        Index("ix_options_history_expiry_ts_strike", "expiry_date", "timestamp", "strike_price"),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
     expiry_date: Mapped[date] = mapped_column(
         Date,
         ForeignKey("active_expiries.expiry_date", ondelete="CASCADE"),

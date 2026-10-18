@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -80,3 +80,35 @@ class PCRResponse(ORMBaseModel):
 class MarketSummary(ORMBaseModel):
     spot_price: float
     last_update_timestamp: datetime
+
+
+class RangeSummaryLeg(ORMBaseModel):
+    total_oi: int
+    total_volume: int
+    iv: float | None = None
+    delta: float | None = None
+    gamma: float | None = None
+    theta: float | None = None
+
+
+class RangeSummaryPoint(ORMBaseModel):
+    timestamp: datetime
+    ce: RangeSummaryLeg
+    pe: RangeSummaryLeg
+    pcr_value: float
+    total_oi: int
+    total_volume: int
+
+
+class RangeSummaryResponse(ORMBaseModel):
+    expiry_date: date
+    strike_range: str | None = None
+    data: list[RangeSummaryPoint]
+
+
+class MarketHoursGateResponse(ORMBaseModel):
+    enforce_market_hours: bool
+    is_market_open_now: bool
+    status: str
+    message: str
+    last_cycle_result: dict[str, int] | None = None

@@ -16,6 +16,9 @@ from .schemas import (
     OptionRead,
     PCRPoint,
     PCRResponse,
+    RangeSummaryLeg,
+    RangeSummaryPoint,
+    RangeSummaryResponse,
 )
 
 
@@ -25,6 +28,16 @@ def _schema_validate(schema_cls: Any, obj: Any) -> Any:
     if hasattr(schema_cls, "model_validate"):
         return schema_cls.model_validate(obj)
     return schema_cls.from_orm(obj)
+
+
+def _resolve_average(weighted_sum: float | None, total_weight: int, simple_average: float | None) -> float:
+    """Prefer weighted average when OI is available, otherwise fall back to simple average."""
+
+    if total_weight > 0 and weighted_sum is not None:
+        return float(weighted_sum) / float(total_weight)
+    if simple_average is not None:
+        return float(simple_average)
+    return 0.0
 
 
 def get_active_expiries(session: Session, limit: int = 5) -> list[ExpiryRead]:
@@ -91,11 +104,25 @@ def get_analytics_graph(
         allowed = ", ".join(sorted(metric_map))
         raise ValueError(f"Unsupported metric '{metric}'. Allowed: {allowed}")
 
+    AVERAGE_METRICS = {
+        "iv",
+        "oi_chg_pct",
+        "ltp",
+        "price_chg",
+        "bid_price",
+        "ask_price",
+        "underlying_value",
+        "delta",
+        "gamma",
+        "theta",
+    }
+    agg_col = func.avg(metric_column) if metric in AVERAGE_METRICS else func.sum(metric_column)
+
     stmt = (
         select(
             OptionsHistory.timestamp,
             OptionsHistory.option_type,
-            func.coalesce(func.sum(metric_column), 0.0).label("metric_sum"),
+            func.coalesce(agg_col, 0.0).label("metric_sum"),
         )
         .where(OptionsHistory.expiry_date == expiry_date)
     )
@@ -132,6 +159,109 @@ def get_analytics_graph(
         strike_range = f"<={strike_max}"
 
     return AnalyticsResponse(metric=metric, strike_range=strike_range, data=points)
+
+
+def get_analytics_range_summary(
+    session: Session,
+    expiry_date: date,
+    strike_min: int | None = None,
+    strike_max: int | None = None,
+) -> RangeSummaryResponse:
+    """Aggregate CE/PE metrics for each timestamp within a strike range."""
+
+    stmt = (
+        select(
+            OptionsHistory.timestamp,
+            OptionsHistory.option_type,
+            func.coalesce(func.sum(OptionsHistory.oi), 0).label("total_oi"),
+            func.coalesce(func.sum(OptionsHistory.volume), 0).label("total_volume"),
+            func.sum(func.coalesce(OptionsHistory.oi, 0) * func.coalesce(OptionsHistory.iv, 0)).label("weighted_iv_sum"),
+            func.avg(OptionsHistory.iv).label("avg_iv"),
+            func.sum(func.coalesce(OptionsHistory.oi, 0) * func.coalesce(OptionsHistory.delta, 0)).label("weighted_delta_sum"),
+            func.avg(OptionsHistory.delta).label("avg_delta"),
+            func.sum(func.coalesce(OptionsHistory.oi, 0) * func.coalesce(OptionsHistory.gamma, 0)).label("weighted_gamma_sum"),
+            func.avg(OptionsHistory.gamma).label("avg_gamma"),
+            func.sum(func.coalesce(OptionsHistory.oi, 0) * func.coalesce(OptionsHistory.theta, 0)).label("weighted_theta_sum"),
+            func.avg(OptionsHistory.theta).label("avg_theta"),
+        )
+        .where(OptionsHistory.expiry_date == expiry_date)
+    )
+
+    if strike_min is not None:
+        stmt = stmt.where(OptionsHistory.strike_price >= strike_min)
+    if strike_max is not None:
+        stmt = stmt.where(OptionsHistory.strike_price <= strike_max)
+
+    stmt = (
+        stmt.group_by(OptionsHistory.timestamp, OptionsHistory.option_type)
+        .order_by(OptionsHistory.timestamp.asc())
+    )
+
+    rows = session.execute(stmt).all()
+
+    grouped: dict[datetime, dict[str, RangeSummaryLeg]] = defaultdict(
+        lambda: {
+            "CE": RangeSummaryLeg(total_oi=0, total_volume=0, iv=0.0, delta=0.0, gamma=0.0, theta=0.0),
+            "PE": RangeSummaryLeg(total_oi=0, total_volume=0, iv=0.0, delta=0.0, gamma=0.0, theta=0.0),
+        }
+    )
+
+    for (
+        timestamp,
+        option_type,
+        total_oi,
+        total_volume,
+        weighted_iv_sum,
+        avg_iv,
+        weighted_delta_sum,
+        avg_delta,
+        weighted_gamma_sum,
+        avg_gamma,
+        weighted_theta_sum,
+        avg_theta,
+    ) in rows:
+        if option_type not in ("CE", "PE"):
+            continue
+
+        oi_total = int(total_oi or 0)
+        volume_total = int(total_volume or 0)
+
+        grouped[timestamp][option_type] = RangeSummaryLeg(
+            total_oi=oi_total,
+            total_volume=volume_total,
+            iv=_resolve_average(weighted_iv_sum, oi_total, avg_iv),
+            delta=_resolve_average(weighted_delta_sum, oi_total, avg_delta),
+            gamma=_resolve_average(weighted_gamma_sum, oi_total, avg_gamma),
+            theta=_resolve_average(weighted_theta_sum, oi_total, avg_theta),
+        )
+
+    points = []
+    for timestamp in sorted(grouped.keys()):
+        ce_leg = grouped[timestamp]["CE"]
+        pe_leg = grouped[timestamp]["PE"]
+        total_oi = ce_leg.total_oi + pe_leg.total_oi
+        total_volume = ce_leg.total_volume + pe_leg.total_volume
+        pcr_value = pe_leg.total_oi / ce_leg.total_oi if ce_leg.total_oi > 0 else 0.0
+        points.append(
+            RangeSummaryPoint(
+                timestamp=timestamp,
+                ce=ce_leg,
+                pe=pe_leg,
+                pcr_value=pcr_value,
+                total_oi=total_oi,
+                total_volume=total_volume,
+            )
+        )
+
+    strike_range: str | None = None
+    if strike_min is not None and strike_max is not None:
+        strike_range = f"{strike_min}-{strike_max}"
+    elif strike_min is not None:
+        strike_range = f">={strike_min}"
+    elif strike_max is not None:
+        strike_range = f"<={strike_max}"
+
+    return RangeSummaryResponse(expiry_date=expiry_date, strike_range=strike_range, data=points)
 
 
 def get_intraday_pcr_trend(session: Session, expiry_date: date) -> PCRResponse:
@@ -185,13 +315,10 @@ def get_unique_strikes_for_expiry(session: Session, expiry_date: date) -> list[i
 def get_latest_market_summary(session: Session) -> MarketSummary:
     """Fetch the latest underlying spot price and timestamp from the most recent snapshot."""
 
-    # Get the most recent timestamp across all records
-    latest_ts_stmt = select(func.max(OptionsHistory.timestamp)).scalar_subquery()
-
-    # Get the latest underlying_value from the most recent timestamp
     stmt = (
         select(OptionsHistory.underlying_value, OptionsHistory.timestamp)
-        .where(OptionsHistory.timestamp == latest_ts_stmt)
+        .where(OptionsHistory.underlying_value.is_not(None))
+        .order_by(OptionsHistory.timestamp.desc())
         .limit(1)
     )
 
